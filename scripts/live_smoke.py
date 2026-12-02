@@ -208,6 +208,59 @@ def main() -> int:
           status == 422 and statuses == {"SMK-U": "unbounded", "SMK-W": "too_wide"},
           f"status={status} {statuses}")
 
+    # ---- 并发交叠：发布先完成后，迟到的保存 / 校核必须退回，现行区间不消失 ----
+    rvid = create_sheet("SMOKE-RACE-01", "冒烟并发线")
+    save(rvid, readings, boards)
+    status, _, raw = request("POST", f"/api/versions/{rvid}/publish", json_body={})
+    check("并发线 v1 发布成功", status == 200 and j(raw).get("ok") is True, raw[:200])
+
+    status, _, raw = request(
+        "POST", f"/api/versions/{rvid}/save",
+        json_body={"readings": new_readings, "boards": new_boards})
+    check("发布后迟到保存被拒 409",
+          status == 409 and j(raw).get("error_code") == "version_conflict", raw[:200])
+    status, _, raw = request("POST", f"/api/versions/{rvid}/check", json_body={})
+    check("发布后迟到校核被拒 409",
+          status == 409 and j(raw).get("error_code") == "version_conflict", raw[:200])
+
+    status, _, raw = request("GET", "/api/boards/SMK-1/current")
+    cur_kept = j(raw)["board"]
+    check("刚发布区间仍可查（未被迟到保存破坏）",
+          cur_kept["version_no"] == 1 and cur_kept["low_mm"] == 2998.0
+          and cur_kept["high_mm"] == 3002.0, raw[:200])
+
+    # 改稿必须走改单：新草稿保存会撤下旧报告，发布按整份新稿重新校核。
+    status, headers, _ = request("POST", f"/measure/versions/{rvid}/revision")
+    rvid2 = int((headers.get("Location") or "").split("version_id=")[-1])
+    status, _, raw = request(
+        "POST", f"/api/versions/{rvid2}/save",
+        json_body={"readings": new_readings, "boards": new_boards})
+    sdata = j(raw)
+    check("改稿保存成功并返回修订号",
+          status == 200 and sdata.get("ok") and sdata.get("row_revision") == 1, raw[:200])
+    status, _, raw = request("POST", f"/api/versions/{rvid2}/check", json_body={})
+    cdata = j(raw)
+    check("改稿后重新校核整份新稿（区间切到 3005 中心）",
+          status == 200 and cdata.get("check_status") == "passed"
+          and cdata["analysis"]["boards"][0]["high_mm"] == 3005.4, raw[:260])
+    status, _, raw = request("POST", f"/api/versions/{rvid2}/publish", json_body={})
+    check("改单 v2 发布成功", status == 200 and j(raw).get("ok") is True, raw[:200])
+    status, _, raw = request("GET", "/api/boards/SMK-1/current")
+    check("发布后查尺切到 v2", j(raw)["board"]["version_no"] == 2, raw[:160])
+    # 改单发布失败时木工仍查上一版（过宽稿 -> 422，现行不动）。
+    fvid = create_sheet("SMOKE-FAIL-01", "冒烟发布失败线")
+    save(fvid, readings, boards)
+    request("POST", f"/api/versions/{fvid}/publish", json_body={})
+    status, headers, _ = request("POST", f"/measure/versions/{fvid}/revision")
+    fvid2 = int((headers.get("Location") or "").split("version_id=")[-1])
+    save(fvid2, wide_readings, wide_boards)
+    status, _, _ = request("POST", f"/api/versions/{fvid2}/publish", json_body={})
+    check("改单发布失败返回 422", status == 422, f"status={status}")
+    status, _, raw = request("GET", "/api/boards/SMK-1/current")
+    check("发布失败后木工仍查现行 v1",
+          j(raw)["board"]["version_no"] == 1 and j(raw)["board"]["high_mm"] == 3002.0,
+          raw[:200])
+
     print(f"\n{CHECKS - len(FAILS)}/{CHECKS} 项冒烟检查通过")
     if FAILS:
         print("失败项:", ", ".join(FAILS))

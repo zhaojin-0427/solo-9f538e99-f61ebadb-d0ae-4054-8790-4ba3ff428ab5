@@ -203,6 +203,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid rgba(47,109,179,.
 .action-message.msg-ok { color: var(--green); }
 .action-message.msg-error { color: var(--red); }
 .action-message.msg-info { color: var(--primary); }
+.action-message.msg-warn { color: var(--amber); }
 .error-list { margin: 6px 0 0; padding-left: 20px; }
 
 /* 报告区 */

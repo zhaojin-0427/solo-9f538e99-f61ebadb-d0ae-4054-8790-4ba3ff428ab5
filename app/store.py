@@ -5,19 +5,115 @@
 - 只有 ``status='published'`` 的版本是木工可见的“现行区间”来源；
   发布新版本时同单旧 published 版本置为 ``superseded``，数据全部保留。
 - 领用单创建时把当时的合格区间固化为快照列，换版不影响原单查询。
+
+并发约定（两个核尺页同时操作同一份草稿）：
+- 保存 / 校核 / 发布同版本时先抢 ``version_locks`` 行级咨询锁，把写操作串行化；
+  抢不到锁的请求快速失败（HTTP 423），提示量尺员重试，绝不排队后盲目写入。
+- 每次保存令 ``row_revision`` 自增并清空校核报告：晚到的旧校核结论不能再挂到新稿。
+- 发布在锁内复查版本状态与整份新稿：改稿先存入则必须重新校核整份新稿，
+  发布先完成则迟到的保存/校核因状态已变而被拒绝（HTTP 409）。
 """
 
 from __future__ import annotations
 
 import json
 import sqlite3
+import time
+import uuid
+from contextlib import contextmanager
 from datetime import datetime
 
-from .engine import BoardIn, ReadingIn, analyze, check_status_of, mm3
+from .engine import BoardIn, ReadingIn, analyze, check_status_of
+
+
+class VersionConflictError(Exception):
+    """版本状态 / 修订号已被其它请求推进，当前请求必须放弃并请用户重试。"""
+
+
+class VersionLockedError(Exception):
+    """同一草稿版本正被另一个保存 / 校核 / 发布占用。"""
+
+
+#: 锁等待上限（秒）：超时返回 423，避免请求长时间挂起。
+LOCK_WAIT_SECONDS = 8.0
+#: 锁租约（秒）：超过该时长仍未释放视为持有者崩溃，由后来者清理。
+LOCK_TTL_SECONDS = 60.0
 
 
 def now_str() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+@contextmanager
+def version_lock(
+    db: sqlite3.Connection,
+    version_id: int,
+    operation: str,
+    *,
+    wait_seconds: float = LOCK_WAIT_SECONDS,
+):
+    """对单个草稿版本加互斥咨询锁。
+
+    锁是 ``version_locks`` 中的一行：插入成功即持锁。SQLite 同一时刻只允许一个
+    写事务，因此插入在 busy_timeout 内等待；拿到后先提交，让其它连接立刻可见，
+    随后的业务事务再显式 ``BEGIN IMMEDIATE`` 抢写锁。锁在退出时按 owner 删除。
+    """
+    token = uuid.uuid4().hex
+    deadline = time.monotonic() + max(0.0, wait_seconds)
+    acquired = False
+    while True:
+        try:
+            db.execute(
+                "INSERT INTO version_locks (version_id, owner_token, operation, acquired_at) "
+                "VALUES (?,?,?,?)",
+                (version_id, token, operation, now_str()),
+            )
+            db.commit()
+            acquired = True
+            break
+        except sqlite3.IntegrityError:
+            # 已有同版本锁：若为崩溃残留的过期锁则清理后重试。
+            row = db.execute(
+                "SELECT owner_token, operation, acquired_at FROM version_locks WHERE version_id=?",
+                (version_id,),
+            ).fetchone()
+            if row is not None and _lock_is_stale(row["acquired_at"]):
+                db.execute(
+                    "DELETE FROM version_locks WHERE version_id=? AND owner_token=?",
+                    (version_id, row["owner_token"]),
+                )
+                db.commit()
+                continue
+            if time.monotonic() >= deadline:
+                held = row["operation"] if row is not None else "另一操作"
+                label = {"save": "保存", "check": "校核", "publish": "发布"}.get(
+                    held, held
+                )
+                raise VersionLockedError(
+                    f"该草稿正在被另一页面{label}占用，请稍后重试；"
+                    "为避免覆盖刚发布或刚校核的内容，本次操作未执行。"
+                )
+            time.sleep(0.1)
+    try:
+        yield token
+    finally:
+        if acquired:
+            try:
+                db.execute(
+                    "DELETE FROM version_locks WHERE version_id=? AND owner_token=?",
+                    (version_id, token),
+                )
+                db.commit()
+            except sqlite3.Error:
+                pass
+
+
+def _lock_is_stale(acquired_at: str) -> bool:
+    try:
+        acquired_ts = datetime.strptime(acquired_at, "%Y-%m-%d %H:%M:%S").timestamp()
+    except (TypeError, ValueError):
+        return False
+    return time.time() - acquired_ts > LOCK_TTL_SECONDS
 
 
 # ---------------------------------------------------------------------------
@@ -238,37 +334,54 @@ def create_sheet(
 
 
 def create_revision(db: sqlite3.Connection, sheet_id: int) -> int:
-    """基于该单最新版本复制出一个新草稿版本（读数/板原样复制，编号不变）。"""
-    source = db.execute(
-        "SELECT * FROM sheet_versions WHERE sheet_id=? ORDER BY version_no DESC LIMIT 1",
-        (sheet_id,),
-    ).fetchone()
-    if source is None:
-        raise ValueError("核尺单不存在")
-    next_no = source["version_no"] + 1
-    cur = db.execute(
-        "INSERT INTO sheet_versions (sheet_id, version_no, status, change_note) "
-        "VALUES (?,?, 'draft', ?)",
-        (sheet_id, next_no, f"基于 v{source['version_no']} 发起改单"),
-    )
-    new_vid = cur.lastrowid
+    """基于该单最新版本复制出一个新草稿版本（读数/板原样复制，编号不变）。
 
-    for r in db.execute("SELECT * FROM readings WHERE version_id=? ORDER BY seq,id", (source["id"],)):
-        db.execute(
-            "INSERT INTO readings (version_id, code, point_a, point_b, direction, "
-            "value_mm, error_mm, seq) VALUES (?,?,?,?,?,?,?,?)",
-            (new_vid, r["code"], r["point_a"], r["point_b"], r["direction"],
-             r["value_mm"], r["error_mm"], r["seq"]),
-        )
-    for b in db.execute("SELECT * FROM boards WHERE version_id=? ORDER BY seq,id", (source["id"],)):
-        db.execute(
-            "INSERT INTO boards (version_id, board_no, start_point, end_point, "
-            "allowed_width_mm, seq) VALUES (?,?,?,?,?,?)",
-            (new_vid, b["board_no"], b["start_point"], b["end_point"],
-             b["allowed_width_mm"], b["seq"]),
-        )
-    db.commit()
-    return new_vid
+    两个页面同时发起改单时可能撞 ``UNIQUE(sheet_id, version_no)``：
+    在事务内重试，按最新版本号重新取号，避免 500。
+    """
+    for attempt in range(5):
+        try:
+            source = db.execute(
+                "SELECT * FROM sheet_versions WHERE sheet_id=? "
+                "ORDER BY version_no DESC LIMIT 1",
+                (sheet_id,),
+            ).fetchone()
+            if source is None:
+                raise ValueError("核尺单不存在")
+            next_no = source["version_no"] + 1
+            cur = db.execute(
+                "INSERT INTO sheet_versions (sheet_id, version_no, status, change_note) "
+                "VALUES (?,?, 'draft', ?)",
+                (sheet_id, next_no, f"基于 v{source['version_no']} 发起改单"),
+            )
+            new_vid = cur.lastrowid
+
+            for r in db.execute(
+                "SELECT * FROM readings WHERE version_id=? ORDER BY seq,id", (source["id"],)
+            ):
+                db.execute(
+                    "INSERT INTO readings (version_id, code, point_a, point_b, direction, "
+                    "value_mm, error_mm, seq) VALUES (?,?,?,?,?,?,?,?)",
+                    (new_vid, r["code"], r["point_a"], r["point_b"], r["direction"],
+                     r["value_mm"], r["error_mm"], r["seq"]),
+                )
+            for b in db.execute(
+                "SELECT * FROM boards WHERE version_id=? ORDER BY seq,id", (source["id"],)
+            ):
+                db.execute(
+                    "INSERT INTO boards (version_id, board_no, start_point, end_point, "
+                    "allowed_width_mm, seq) VALUES (?,?,?,?,?,?)",
+                    (new_vid, b["board_no"], b["start_point"], b["end_point"],
+                     b["allowed_width_mm"], b["seq"]),
+                )
+            db.commit()
+            return new_vid
+        except sqlite3.IntegrityError:
+            # 并发改单撞版本号唯一约束：回滚后按最新版本号重试。
+            db.rollback()
+            if attempt == 4:
+                raise
+    raise RuntimeError("发起改单重试次数耗尽")  # pragma: no cover
 
 
 def replace_version_rows(
@@ -276,8 +389,14 @@ def replace_version_rows(
     version_id: int,
     readings: list[ReadingIn],
     boards: list[BoardIn],
+    *,
+    commit: bool = True,
 ) -> None:
-    """用解析后的完整行集合覆盖版本下的读数与板。"""
+    """用解析后的完整行集合覆盖版本下的读数与板。
+
+    ``commit=False`` 时不自行提交，由调用方把它和报告清理 / 修订号自增
+    放进同一个事务，保证“改行 + 撤旧报告”原子生效。
+    """
     db.execute("DELETE FROM readings WHERE version_id=?", (version_id,))
     db.execute("DELETE FROM boards WHERE version_id=?", (version_id,))
     for seq, r in enumerate(readings):
@@ -294,7 +413,89 @@ def replace_version_rows(
             (version_id, b.board_no, b.start_point, b.end_point,
              b.allowed_width_mm, seq),
         )
-    db.commit()
+    if commit:
+        db.commit()
+
+
+def save_draft_rows(
+    db: sqlite3.Connection,
+    version_id: int,
+    readings: list[ReadingIn],
+    boards: list[BoardIn],
+    *,
+    wait_seconds: float = LOCK_WAIT_SECONDS,
+) -> dict:
+    """保存草稿读数 / 板信息（并发安全）。
+
+    - 仅草稿可保存；版本若已发布/归档（例如另一页面刚发布成功），整笔拒绝；
+    - 行内容覆盖与“撤下旧校核报告、修订号 +1”在同一事务内完成，
+      晚到的旧校核结论从此无法再挂到新稿上。
+    """
+    with version_lock(db, version_id, "save", wait_seconds=wait_seconds):
+        version = get_version(db, version_id)
+        if version is None:
+            raise VersionConflictError("版本不存在或已被删除")
+        if version["status"] != "draft":
+            raise VersionConflictError(
+                f"v{version['version_no']} 已发布或已归档，迟到的保存已拒绝；"
+                "请刷新页面查看现行版本，如需调整请发起改单。"
+            )
+
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            replace_version_rows(db, version_id, readings, boards, commit=False)
+            # 行内容已变：旧校核结论一并撤下，修订号自增，等待重新校核整份新稿。
+            db.execute(
+                "UPDATE sheet_versions SET report_json=NULL, check_status=NULL, "
+                "checked_at=NULL, row_revision=row_revision+1 WHERE id=?",
+                (version_id,),
+            )
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+
+    saved = get_version(db, version_id)
+    return {
+        "version_id": version_id,
+        "row_revision": saved["row_revision"],
+        "saved_readings": len(readings),
+        "saved_boards": len(boards),
+    }
+
+
+def check_draft(
+    db: sqlite3.Connection,
+    version_id: int,
+    *,
+    wait_seconds: float = LOCK_WAIT_SECONDS,
+) -> dict:
+    """对草稿当前落库的整份内容重新求解并落校核报告（并发安全）。
+
+    校核只基于数据库行，不信任前端；保存会撤下报告并推进修订号，因此校核与
+    保存交叠时二者被锁串行，且只对“校核当下”的整份内容出结论。
+    """
+    with version_lock(db, version_id, "check", wait_seconds=wait_seconds):
+        version = get_version(db, version_id)
+        if version is None:
+            raise VersionConflictError("版本不存在或已被删除")
+        if version["status"] != "draft":
+            raise VersionConflictError(
+                f"v{version['version_no']} 已发布或已归档，无需再校核；"
+                "迟到的校核请求已拒绝。"
+            )
+
+        from .engine import analyze_payload
+
+        rows = get_version_rows(db, version_id)
+        analysis = analyze_payload(rows["readings"], rows["boards"])
+        status = save_check_report(db, version_id, analysis)
+        return {
+            "ok": analysis["ok"],
+            "check_status": status,
+            "analysis": analysis,
+            "row_revision": get_version(db, version_id)["row_revision"],
+        }
 
 
 def save_check_report(db: sqlite3.Connection, version_id: int, analysis: dict) -> str:
@@ -307,14 +508,34 @@ def save_check_report(db: sqlite3.Connection, version_id: int, analysis: dict) -
     return status
 
 
-def publish_version(db: sqlite3.Connection, version_id: int) -> dict:
-    """校核通过后发布：切换现行指针、归档旧版本、写入合格区间结果。
+def publish_version(
+    db: sqlite3.Connection,
+    version_id: int,
+    *,
+    wait_seconds: float = LOCK_WAIT_SECONDS,
+) -> dict:
+    """校核通过后发布（并发安全）：串行化 + 状态复查 + 整份新稿重新求解。
 
-    调用方需保证 analysis 已经通过（无冲突且所有板 ok）。整个过程在一个事务里。
+    - 与同版本的保存 / 校核抢同一把版本锁，拿到锁后再次确认仍是草稿：
+      若已被另一请求发布/归档，拒绝本次请求（调用方转 409）。
+    - 不信任任何前端结论，用数据库当前行重新求解；不通过则只落痕，绝不切换
+      现行区间，木工此前查到的区间保持可用。
+    - 切换现行指针、归档旧版本、写入合格区间结果在单事务内原子完成。
     """
-    version = get_version(db, version_id)
-    if version is None:
-        raise ValueError("版本不存在")
+    with version_lock(db, version_id, "publish", wait_seconds=wait_seconds):
+        version = get_version(db, version_id)
+        if version is None:
+            raise VersionConflictError("版本不存在或已被删除")
+        if version["status"] != "draft":
+            raise VersionConflictError(
+                f"v{version['version_no']} 已发布或已归档，重复 / 迟到的发布请求已拒绝。"
+            )
+        return _publish_version_locked(db, version_id, version)
+
+
+def _publish_version_locked(
+    db: sqlite3.Connection, version_id: int, version: sqlite3.Row
+) -> dict:
     rows = get_version_rows(db, version_id)
     from .engine import parse_boards, parse_readings
 
@@ -344,7 +565,8 @@ def publish_version(db: sqlite3.Connection, version_id: int) -> dict:
     )
     analysis = analyze(readings, boards)
     if not analysis["ok"]:
-        # 双保险：发布时重新求解，不通过绝不切换现行区间。
+        # 双保险：发布时对整份新稿重新求解，不通过绝不切换现行区间，
+        # 只把最新结论落痕（可能是改稿后尚未重新校核的新稿）。
         save_check_report(db, version_id, analysis)
         return {"published": False, "analysis": analysis}
 

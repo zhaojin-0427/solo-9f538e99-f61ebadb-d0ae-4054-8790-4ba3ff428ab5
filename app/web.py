@@ -20,10 +20,11 @@ from .db import get_db
 from .engine import (
     EngineValidationError,
     analyze_payload,
-    check_status_of,
     parse_inputs,
 )
 from .store import (
+    VersionConflictError,
+    VersionLockedError,
     create_order,
     create_revision,
     create_sheet,
@@ -41,8 +42,8 @@ from .store import (
     list_sheets,
     list_versions,
     publish_version,
-    replace_version_rows,
-    save_check_report,
+    check_draft,
+    save_draft_rows,
     current_result_for_board,
 )
 
@@ -164,7 +165,11 @@ def api_save_version(vid: int):
         return jsonify(ok=False, error="版本不存在"), 404
     if version["status"] != "draft":
         return (
-            jsonify(ok=False, error="已发布或已归档版本为只读，请先发起改单"),
+            jsonify(
+                ok=False,
+                error="已发布或已归档版本为只读，请先发起改单",
+                error_code="version_conflict",
+            ),
             409,
         )
 
@@ -176,20 +181,15 @@ def api_save_version(vid: int):
     except EngineValidationError as exc:
         return jsonify(ok=False, errors=exc.errors), 400
 
-    replace_version_rows(db, vid, readings, boards)
-    # 行内容已变，旧校核结论作废，需要重新校核。
-    db.execute(
-        "UPDATE sheet_versions SET report_json=NULL, check_status=NULL, "
-        "checked_at=NULL WHERE id=?",
-        (vid,),
-    )
-    db.commit()
-    return jsonify(
-        ok=True,
-        version_id=vid,
-        saved_readings=len(readings),
-        saved_boards=len(boards),
-    )
+    try:
+        saved = save_draft_rows(db, vid, readings, boards)
+    except VersionLockedError as exc:
+        # 另一页面正在校核/发布/保存：不排队盲写，提示量尺员重试。
+        return jsonify(ok=False, error=str(exc), error_code="version_locked"), 423
+    except VersionConflictError as exc:
+        # 典型：另一页面已发布成功，迟到的保存必须退回。
+        return jsonify(ok=False, error=str(exc), error_code="version_conflict"), 409
+    return jsonify(ok=True, **saved)
 
 
 @bp.post("/api/versions/<int:vid>/check")
@@ -198,19 +198,25 @@ def api_check_version(vid: int):
     version = get_version(db, vid)
     if version is None:
         return jsonify(ok=False, error="版本不存在"), 404
+    if version["status"] != "draft":
+        return (
+            jsonify(
+                ok=False,
+                error="已发布或已归档版本无需校核，迟到的校核请求已拒绝",
+                error_code="version_conflict",
+            ),
+            409,
+        )
 
-    rows = get_version_rows(db, vid)
     try:
-        analysis = analyze_payload(rows["readings"], rows["boards"])
+        result = check_draft(db, vid)
+    except VersionLockedError as exc:
+        return jsonify(ok=False, error=str(exc), error_code="version_locked"), 423
+    except VersionConflictError as exc:
+        return jsonify(ok=False, error=str(exc), error_code="version_conflict"), 409
     except EngineValidationError as exc:
         return jsonify(ok=False, errors=exc.errors), 400
-
-    status = save_check_report(db, vid, analysis)
-    return jsonify(
-        ok=analysis["ok"],
-        check_status=status,
-        analysis=analysis,
-    )
+    return jsonify(result)
 
 
 @bp.post("/api/versions/<int:vid>/publish")
@@ -220,9 +226,24 @@ def api_publish_version(vid: int):
     if version is None:
         return jsonify(ok=False, error="版本不存在"), 404
     if version["status"] != "draft":
-        return jsonify(ok=False, error="只有草稿版本可以发布"), 409
+        return (
+            jsonify(
+                ok=False,
+                error="只有草稿版本可以发布",
+                error_code="version_conflict",
+            ),
+            409,
+        )
 
-    result = publish_version(db, vid)
+    try:
+        result = publish_version(db, vid)
+    except VersionLockedError as exc:
+        # 另一页面的保存/校核正在进行：本次发布未执行，提示重试。
+        return jsonify(ok=False, error=str(exc), error_code="version_locked"), 423
+    except VersionConflictError as exc:
+        # 并发下已被另一请求发布/归档。
+        return jsonify(ok=False, error=str(exc), error_code="version_conflict"), 409
+
     if not result["published"]:
         analysis = result["analysis"]
         if analysis.get("conflict"):
@@ -239,7 +260,7 @@ def api_publish_version(vid: int):
             jsonify(
                 ok=False,
                 check_status="issues",
-                error="存在无界或过宽的板，请补测后再发布",
+                error="存在无界或过宽的板，请补测后再发布（改稿需重新校核整份新稿）",
                 analysis=analysis,
             ),
             422,

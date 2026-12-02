@@ -169,6 +169,25 @@
     });
   }
 
+  function apiError(r, fallback) {
+    if (r && r.data && r.data.error) return r.data.error;
+    if (r && r.data && r.data.errors && r.data.errors.length) return r.data.errors.join("；");
+    return fallback;
+  }
+
+  // 并发冲突（409 状态已变 / 423 同版本被占用）：提示量尺员刷新或重试，
+  // 绝不继续用本地表格覆盖服务端已发布 / 已校核的内容。
+  function handleConflict(r) {
+    var code = r.data && r.data.error_code;
+    var msg = apiError(r, "该草稿已被另一页面改动，请刷新页面后重试。");
+    if (r.status === 423 || code === "version_locked") {
+      setMessage(msg, "warn");
+    } else {
+      setMessage(msg + " 页面将自动刷新到最新状态…", "warn");
+      setTimeout(function () { window.location.reload(); }, 1800);
+    }
+  }
+
   function showErrors(errors) {
     var html = '<div class="banner banner-danger"><strong>录入校验未通过：</strong><ul class="error-list">';
     (errors || ["未知错误"]).forEach(function (e) { html += "<li>" + esc(e) + "</li>"; });
@@ -286,8 +305,13 @@
     var payload = collect();
     return postJSON("/api/versions/" + VERSION_ID + "/save", payload).then(function (r) {
       if (!r.ok || !r.data || !r.data.ok) {
-        showErrors(r.data && r.data.errors);
-        return false;
+        if (r.status === 409 || r.status === 423) {
+          handleConflict(r);
+        } else {
+          showErrors(r.data && r.data.errors);
+        }
+        // 返回 null，让后续校核 / 发布链显式中止，不再发出叠加请求。
+        return null;
       }
       return action();
     });
@@ -303,10 +327,18 @@
     var payload = collect();
     postJSON("/api/versions/" + VERSION_ID + "/save", payload).then(function (r) {
       if (!r.ok || !r.data || !r.data.ok) {
-        showErrors(r.data && r.data.errors);
+        if (r.status === 409 || r.status === 423) {
+          handleConflict(r);
+        } else {
+          showErrors(r.data && r.data.errors);
+        }
         return;
       }
-      setMessage("草稿已保存（读数 " + r.data.saved_readings + " 条、板 " + r.data.saved_boards + " 块）。", "ok");
+      setMessage(
+        "草稿已保存（读数 " + r.data.saved_readings + " 条、板 " + r.data.saved_boards +
+        " 块）；旧校核结论已撤下，需重新校核整份新稿。",
+        "ok"
+      );
     }).catch(function () { setMessage("保存失败：网络或服务器错误。", "error"); });
   });
 
@@ -316,7 +348,11 @@
     saveThen(function () {
       return postJSON("/api/versions/" + VERSION_ID + "/check", {}).then(function (r) {
         if (!r.ok || !r.data) {
-          showErrors(r.data && r.data.errors);
+          if (r.status === 409 || r.status === 423) {
+            handleConflict(r);
+          } else {
+            showErrors(r.data && r.data.errors);
+          }
           return;
         }
         var s = renderAnalysis(r.data.analysis, "校核结果已落痕（" + new Date().toLocaleString() + "）");
@@ -328,6 +364,9 @@
           setMessage("校核通过：全部板区间合格，可以发布现行。", "ok");
         }
       });
+    }).then(function (chainResult) {
+      // saveThen 在保存被并发拒绝时解析为 null，校核请求不会发出。
+      if (chainResult === null) setMessage("校核未执行：保存被并发操作拒绝，请按提示处理后重试。", "warn");
     });
   });
 
@@ -341,12 +380,20 @@
           renderAnalysis(r.data.analysis, "发布校验结果");
         }
         if (!r.ok || !r.data || !r.data.ok) {
-          if (r.status === 409) setMessage("发布被拒绝：读数冲突，整笔退回。", "error");
-          else if (r.status === 422) setMessage("发布被拒绝：存在无界或过宽板，请补测。", "error");
-          else showErrors(r.data && r.data.errors);
+          if (r.status === 409 && r.data && r.data.error_code === "version_conflict") {
+            handleConflict(r);
+          } else if (r.status === 423 || (r.data && r.data.error_code === "version_locked")) {
+            handleConflict(r);
+          } else if (r.status === 409) {
+            setMessage("发布被拒绝：读数冲突，整笔退回。", "error");
+          } else if (r.status === 422) {
+            setMessage("发布被拒绝：存在无界或过宽板，请补测并重新校核整份新稿。", "error");
+          } else {
+            showErrors(r.data && r.data.errors);
+          }
           return;
         }
-        setMessage("发布成功！木工查尺与开单已切换到本版本，页面即将刷新…", "ok");
+        setMessage("发布成功！木工查尺与新开领用单已切换到本版本，页面即将刷新…", "ok");
         setTimeout(function () { window.location.reload(); }, 1400);
       });
     });

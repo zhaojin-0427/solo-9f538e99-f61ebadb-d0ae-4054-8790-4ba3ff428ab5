@@ -8,6 +8,22 @@
 - 核尺单**版本化**：改单草稿校核未结束时，木工照常查询/开单使用上一版**现行合格区间**；
 - 木工只能按所见的当前合格区间开领用单；订单保存区间**快照**，板号换版后原尺寸仍可查。
 
+## 并发一致性（两个核尺页同时操作同一份草稿）
+
+保存 / 校核 / 发布同版本通过 `version_locks` 行级咨询锁串行化，并配合版本状态复查与
+`row_revision` 修订号，保证：
+
+- **改存读数或板信息时一并撤下旧校核报告**（同一事务内清空报告、修订号 +1），
+  晚到的旧结论不会挂到新稿上；校核只对数据库当前整份内容出结论。
+- **改稿先存入时，发布必须重新校核整份新稿**：发布始终用数据库行重新求解，不信任旧报告；
+  若新稿无界/过宽/冲突则拒绝（422/409）并提示量尺员补测重试，绝不拿旧的 passed 报告放行。
+- **发布先完成时，迟到的保存 / 校核被退回**（HTTP 409 `version_conflict`），已发布版本只读，
+  不会再被改写、`board_results` 不会被级联删除，刚发布的区间不消失。
+- **同版本写操作互斥**：占用中的另一请求快速返回 HTTP 423 `version_locked`（默认等待 8s），
+  提示重试而非排队盲写；锁有 60s 租约，持有者崩溃后后来者可清理残留锁。
+- 数据库启用 **WAL**：发布校核期间或发布失败后，木工查尺（只读）不被写阻塞，始终能查现行区间。
+- 整份草稿**发布成功后**查尺与随后新开的领用单才切到新版；已领单按开单时的尺寸快照查询。
+
 ## 快速开始（Docker Compose，推荐）
 
 ```bash
@@ -79,9 +95,9 @@ python3 wsgi.py                      # 开发服务器 0.0.0.0:8000；或 gunico
 | --- | --- | --- |
 | GET | `/api/health` | 健康检查 |
 | POST | `/api/preview` | 不落库试算，body `{readings:[...], boards:[...]}` |
-| POST | `/api/versions/<id>/save` | 保存草稿行（解析校验，错误返回 400 + 中文 errors） |
-| POST | `/api/versions/<id>/check` | 求解并把报告/校核状态落痕（`passed/conflict/issues`） |
-| POST | `/api/versions/<id>/publish` | 校验并发布；冲突 409、无界/过宽 422、成功 200 |
+| POST | `/api/versions/<id>/save` | 保存草稿行（解析校验，错误返回 400 + 中文 errors）；同版本被占用返回 423，已发布/归档迟到保存返回 409 |
+| POST | `/api/versions/<id>/check` | 对数据库当前整份内容求解并把报告/校核状态落痕（`passed/conflict/issues`）；占用 423、非草稿 409 |
+| POST | `/api/versions/<id>/publish` | 锁内复查并用数据库行重新校核后发布；冲突 409、无界/过宽 422、占用 423、成功 200 |
 | GET | `/api/boards/<board_no>/current` | 木工所见现行合格区间 |
 | GET | `/api/orders` / `/api/orders/<id>` | 领用单（含快照） |
 
@@ -91,9 +107,12 @@ python3 wsgi.py                      # 开发服务器 0.0.0.0:8000；或 gunico
 ## 数据模型（SQLite，`app/db.py`）
 
 `sheets`（核尺单/基准线）1—N `sheet_versions`（版本：draft/published/superseded，
-校核状态与报告 JSON）1—N `readings`、`boards`；发布时写 `board_results`（每板每版区间）；
-`orders` 领用单通过 `board_result_id` 关联并冗余 `snapshot_low/high/width_mm` 与版本号。
-同一核尺单发布新版本时旧 published 版本置 `superseded`，历史结果与订单快照永久保留。
+校核状态与报告 JSON、`row_revision` 内容修订号）1—N `readings`、`boards`；
+发布时写 `board_results`（每板每版区间）；`orders` 领用单通过 `board_result_id`
+关联并冗余 `snapshot_low/high/width_mm` 与版本号。同一核尺单发布新版本时旧 published
+版本置 `superseded`，历史结果与订单快照永久保留。`version_locks` 为同版本保存/校核/发布
+的互斥咨询锁（含 owner 与租约时间）。连接启用 WAL，老库启动时自动补齐
+`row_revision` 列与 `version_locks` 表（轻量迁移，不破坏既有数据）。
 
 ## 自测
 
@@ -101,9 +120,10 @@ python3 wsgi.py                      # 开发服务器 0.0.0.0:8000；或 gunico
 bash scripts/selftest.sh
 ```
 
-该脚本执行：Python 编译检查 → 20 个 unittest（引擎边界/方向/冲突/无界/过宽 +
-Flask 端到端：页面渲染、演示数据、版本闸门、冲突 409、补测 422、开单快照、换版不变）
-→ 临时 gunicorn + 独立临时库启动 → `scripts/live_smoke.py` 的 27 项 HTTP 冒烟。
+该脚本执行：Python 编译检查 → 29 个 unittest（引擎边界/方向/冲突/无界/过宽 +
+Flask 端到端：页面渲染、演示数据、版本闸门、冲突 409、补测 422、开单快照、换版不变 +
+并发回归：迟到保存/校核 409、占用 423、保存撤报告与修订号、发布重新校核、WAL 读不阻塞写）
+→ 临时 gunicorn + 独立临时库启动 → `scripts/live_smoke.py` 的 42 项 HTTP 冒烟（含并发交叠）。
 
 也可单独运行：
 
