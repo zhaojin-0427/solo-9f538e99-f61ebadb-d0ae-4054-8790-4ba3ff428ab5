@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% from "macros.html" import version_status_badge, mm %}
+{% block title %}首页 · 木工核尺与领用单系统{% endblock %}
+{% block content %}
+<section class="hero card">
+  <div>
+    <h1>木工下料前，按板号查当前合格尺寸区间</h1>
+    <p class="lead">
+      量尺员在<strong>核尺页</strong>录入同一基准线上的点对、带方向的毫米读数与误差上限，
+      以及各板起止点和允许区间宽度；系统用整组读数求<strong>共同允许的最窄尺寸区间</strong>。
+      无界或过宽提示补测；读数冲突则列出无法同时成立的编号并整笔退回。
+      木工只按当前合格区间开单，领用单保存原尺寸快照，换版后仍可追溯。
+    </p>
+    <div class="hero-actions">
+      <a class="btn btn-primary btn-lg" href="{{ url_for('web.measure') }}">进入核尺页（量尺员）</a>
+      <a class="btn btn-success btn-lg" href="{{ url_for('web.wood') }}">木工查尺</a>
+      <a class="btn btn-ghost btn-lg" href="{{ url_for('web.orders') }}">查看领用单</a>
+    </div>
+  </div>
+</section>
+
+<section class="stat-grid">
+  <a class="stat card" href="{{ url_for('web.measure') }}">
+    <span class="stat-num">{{ stats.sheet_count }}</span><span class="stat-label">核尺单</span>
+  </a>
+  <a class="stat card" href="{{ url_for('web.measure') }}">
+    <span class="stat-num amber">{{ stats.draft_count }}</span><span class="stat-label">草稿 / 校核中版本</span>
+  </a>
+  <a class="stat card" href="{{ url_for('web.wood') }}">
+    <span class="stat-num green">{{ stats.board_count }}</span><span class="stat-label">现行合格板号</span>
+  </a>
+  <a class="stat card" href="{{ url_for('web.orders') }}">
+    <span class="stat-num">{{ stats.order_count }}</span><span class="stat-label">领用单</span>
+  </a>
+  <a class="stat card" href="{{ url_for('web.measure') }}">
+    <span class="stat-num red">{{ stats.conflict_count }}</span><span class="stat-label">冲突退回版本（留痕）</span>
+  </a>
+</section>
+
+<div class="two-col">
+  <section class="card">
+    <div class="card-head">
+      <h2>核尺单与版本</h2>
+      <a class="btn btn-sm btn-ghost" href="{{ url_for('web.measure') }}">打开核尺页 →</a>
+    </div>
+    <div class="table-wrap">
+      <table class="grid">
+        <thead><tr><th>单号</th><th>基准线</th><th>现行</th><th>版本数</th><th></th></tr></thead>
+        <tbody>
+        {% for s in sheets %}
+          <tr>
+            <td class="mono">{{ s.sheet_code }}</td>
+            <td>{{ s.baseline_name }}</td>
+            <td>{% if s.current_version_no %}v{{ s.current_version_no }}{{ version_status_badge('published') }}{% else %}<span class="badge badge-muted">未发布</span>{% endif %}</td>
+            <td>{{ s.version_count }}</td>
+            <td><a class="btn btn-sm btn-ghost" href="{{ url_for('web.measure', version_id=s.latest_version_id) }}">查看</a></td>
+          </tr>
+        {% else %}
+          <tr><td colspan="5" class="empty-row">暂无核尺单</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h2>最近领用单</h2>
+      <a class="btn btn-sm btn-ghost" href="{{ url_for('web.orders') }}">全部 →</a>
+    </div>
+    <div class="table-wrap">
+      <table class="grid">
+        <thead><tr><th>领用单号</th><th>板号</th><th>开单尺寸快照 mm</th><th>时间</th></tr></thead>
+        <tbody>
+        {% for o in recent_orders %}
+          <tr>
+            <td><a class="link" href="{{ url_for('web.order_detail', order_id=o.id) }}">{{ o.order_no }}</a></td>
+            <td class="board-no">{{ o.board_no }}</td>
+            <td class="interval">{{ mm(o.snapshot_low_mm) }} ~ {{ mm(o.snapshot_high_mm) }}</td>
+            <td class="muted small">{{ o.created_at }}</td>
+          </tr>
+        {% else %}
+          <tr><td colspan="4" class="empty-row">暂无领用单</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+
+<section class="card flow-card">
+  <h2>业务闭环</h2>
+  <ol class="flow">
+    <li><strong>量尺员录入</strong><span>同一基准线的点对、带方向读数、误差上限；各板起止点与允许区间宽度。</span></li>
+    <li><strong>整组求解</strong><span>差分约束最短路给出每块板共同允许的最窄区间；自动判定合格 / 无界 / 过宽。</span></li>
+    <li><strong>冲突整笔退回</strong><span>负环检出互不相容的一组读数编号，整笔不发布，修正后重新校核。</span></li>
+    <li><strong>发布现行区间</strong><span>新版本发布后成为木工唯一可见的现行区间；旧版归档可查。</span></li>
+    <li><strong>木工查尺开单</strong><span>按板号查现行区间并开领用单，订单固化快照；换版后原尺寸仍可查。</span></li>
+  </ol>
+</section>
+{% endblock %}

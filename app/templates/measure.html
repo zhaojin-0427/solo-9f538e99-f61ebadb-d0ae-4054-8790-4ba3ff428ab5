@@ -1,0 +1,187 @@
+{% extends "base.html" %}
+{% from "macros.html" import version_status_badge, check_badge %}
+{% block title %}核尺页 · 量尺员{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>核尺页 <span class="title-sub">读数 → 整组最窄区间 → 校核发布</span></h1>
+    <p class="lead">所有读数必须落在<strong>同一基准线</strong>上。每条读数录入点对、带方向的毫米读数与误差上限（±mm）；
+      再为每块板填写起止点和允许的区间宽度上限。系统给出整组读数共同允许的最窄尺寸区间。</p>
+  </div>
+  <a class="btn btn-ghost" href="{{ url_for('web.wood') }}">木工查尺页 →</a>
+</div>
+
+<section class="card create-sheet-card">
+  <form method="post" action="{{ url_for('web.measure_create_sheet') }}" class="inline-form">
+    <strong>新建核尺单</strong>
+    <input name="sheet_code" placeholder="核尺单号，如 HC-2026-010" required maxlength="40">
+    <input name="baseline_name" placeholder="基准线名称，如 二车间 2 号基准线" required style="min-width:260px">
+    <input name="note" placeholder="备注（可选）" style="min-width:180px">
+    <button class="btn btn-primary" type="submit">建单并录入</button>
+  </form>
+</section>
+
+<div class="measure-layout">
+  <aside class="card sheet-list">
+    <h2>核尺单 / 版本</h2>
+    {% for s in sheets %}
+    <div class="sheet-item {{ 'active' if selected and selected.sheet_id == s.id else '' }}">
+      <a class="sheet-code" href="{{ url_for('web.measure', version_id=s.latest_version_id) }}">{{ s.sheet_code }}</a>
+      <div class="sheet-name">{{ s.baseline_name }}</div>
+      <div class="sheet-meta">
+        现行：{% if s.current_version_no %}v{{ s.current_version_no }}{% else %}未发布{% endif %}
+        ｜ 共 {{ s.version_count }} 版
+      </div>
+      {% if selected and selected.sheet_id == s.id %}
+      <div class="version-tabs">
+        {% for v in versions %}
+        <a class="vtab {{ 'active' if v.id == selected.id else '' }}"
+           href="{{ url_for('web.measure', version_id=v.id) }}">
+          <span>v{{ v.version_no }}</span>{{ version_status_badge(v.status) }}
+        </a>
+        {% endfor %}
+      </div>
+      {% endif %}
+    </div>
+    {% else %}
+    <p class="muted">还没有核尺单，请在上方新建。</p>
+    {% endfor %}
+  </aside>
+
+  <section class="workspace">
+    {% if selected %}
+    <div class="card version-head">
+      <div class="version-head-text">
+        <h2>{{ sheet.sheet_code }} <span class="muted">{{ sheet.baseline_name }}</span></h2>
+        <div class="version-line">
+          正在查看 <strong>v{{ selected.version_no }}</strong>
+          {{ version_status_badge(selected.status) }}
+          <span id="check-badge-slot">{{ check_badge(selected.check_status) }}</span>
+          {% if selected.published_at %}<span class="muted small">发布于 {{ selected.published_at }}</span>{% endif %}
+        </div>
+        {% if selected.change_note %}<p class="note-line">说明：{{ selected.change_note }}</p>{% endif %}
+      </div>
+      <div class="version-actions">
+        {% if selected.status == 'published' %}
+        <form method="post" action="{{ url_for('web.measure_create_revision', vid=selected.id) }}">
+          <button class="btn btn-amber" type="submit">发起改单（复制为新草稿）</button>
+        </form>
+        {% elif selected.status == 'superseded' %}
+        <form method="post" action="{{ url_for('web.measure_create_revision', vid=selected.id) }}">
+          <button class="btn btn-ghost" type="submit">基于此归档版发起改单</button>
+        </form>
+        {% endif %}
+      </div>
+    </div>
+
+    {% if selected.status != 'draft' %}
+    <div class="banner banner-info">
+      {% if selected.status == 'published' %}
+        这是<strong>当前现行版本</strong>：木工查尺与开单看到的就是本版区间。内容只读；如需修改请「发起改单」，
+        新草稿校核发布前，木工仍查本版。
+      {% else %}
+        这是<strong>已换版归档版本</strong>，内容只读，仍可随时查看；已领单的原尺寸快照不受换版影响。
+      {% endif %}
+    </div>
+    {% endif %}
+
+    <div class="card">
+      <div class="card-head">
+        <h3>① 读数录入（同一基准线上的点对）</h3>
+        <span class="muted small">方向选 A→B 表示读数沿 A 指向 B；误差上限按 ±mm 计入可行区间。编号留空将自动生成。</span>
+      </div>
+      <div class="table-wrap">
+        <table class="grid edit-grid" id="readings-table">
+          <thead>
+            <tr><th style="width:110px">读数编号</th><th style="width:90px">点 A</th><th style="width:90px">点 B</th>
+              <th style="width:130px">带方向</th><th style="width:130px">读数 (mm)</th><th style="width:140px">误差上限 (mm)</th><th style="width:70px"></th></tr>
+          </thead>
+          <tbody id="readings-body">
+            {% for r in rows.readings %}
+            <tr class="reading-row">
+              <td><input class="inp inp-code" value="{{ r.code }}" placeholder="R001" aria-label="读数编号"></td>
+              <td><input class="inp inp-a" value="{{ r.point_a }}" aria-label="点A"></td>
+              <td><input class="inp inp-b" value="{{ r.point_b }}" aria-label="点B"></td>
+              <td>
+                <select class="inp inp-dir" aria-label="方向">
+                  <option value="AB" {{ 'selected' if r.direction == 'AB' else '' }}>A → B</option>
+                  <option value="BA" {{ 'selected' if r.direction == 'BA' else '' }}>B → A</option>
+                </select>
+              </td>
+              <td><input class="inp inp-value" type="number" step="0.001" min="0" value="{{ r.value_mm }}" aria-label="读数毫米"></td>
+              <td><input class="inp inp-error" type="number" step="0.001" min="0" value="{{ r.error_mm }}" aria-label="误差上限"></td>
+              <td><button type="button" class="btn btn-danger-ghost row-del" aria-label="删除该读数">删除</button></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <button type="button" class="btn btn-ghost add-row" id="add-reading">＋ 添加读数行</button>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h3>② 各板起止点与允许的区间宽度</h3>
+        <span class="muted small">「允许区间宽度」是推算区间宽度的上限（mm）：算出来的最窄区间比它宽，就判“过宽”并提示补测。</span>
+      </div>
+      <div class="table-wrap">
+        <table class="grid edit-grid" id="boards-table">
+          <thead>
+            <tr><th style="width:140px">板号（木工按此查尺）</th><th style="width:110px">起点</th><th style="width:110px">终点</th>
+              <th style="width:200px">允许区间宽度上限 (mm)</th><th style="width:70px"></th></tr>
+          </thead>
+          <tbody id="boards-body">
+            {% for b in rows.boards %}
+            <tr class="board-row">
+              <td><input class="inp inp-board-no" value="{{ b.board_no }}" aria-label="板号"></td>
+              <td><input class="inp inp-start" value="{{ b.start_point }}" aria-label="起点"></td>
+              <td><input class="inp inp-end" value="{{ b.end_point }}" aria-label="终点"></td>
+              <td><input class="inp inp-allowed" type="number" step="0.001" min="0" value="{{ b.allowed_width_mm }}" aria-label="允许区间宽度"></td>
+              <td><button type="button" class="btn btn-danger-ghost row-del" aria-label="删除该板">删除</button></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <button type="button" class="btn btn-ghost add-row" id="add-board">＋ 添加板行</button>
+    </div>
+
+    {% if selected.status == 'draft' %}
+    <div class="card action-bar">
+      <div class="action-buttons">
+        <button class="btn btn-ghost" id="btn-save" type="button">保存草稿</button>
+        <button class="btn btn-primary" id="btn-preview" type="button">实时试算最窄区间</button>
+        <button class="btn btn-amber" id="btn-check" type="button">提交校核（落痕）</button>
+        <button class="btn btn-success" id="btn-publish" type="button">校核通过 · 发布现行</button>
+      </div>
+      <div id="action-message" class="action-message" role="status" aria-live="polite"></div>
+      <p class="muted small">发布时服务端会重新求解并校验：有冲突 → 列出一组无法同时成立的读数编号并整笔退回；
+        有板无界或过宽 → 拒绝发布并提示补测。只有全部合格才切换木工所见的现行区间。</p>
+    </div>
+    {% endif %}
+
+    <div class="card report-card">
+      <div class="card-head">
+        <h3>③ 整组读数共同允许的最窄尺寸区间</h3>
+        <span class="muted small" id="report-meta">结果区</span>
+      </div>
+      <div id="report-panel">
+        <p class="muted">点击「实时试算」查看；草稿页打开时会按当前表格自动试算一次。</p>
+      </div>
+    </div>
+    {% else %}
+    <div class="card empty">
+      <h2>选择或新建一个核尺单</h2>
+      <p class="muted">从左侧选择版本，或在页面顶部新建核尺单。</p>
+    </div>
+    {% endif %}
+  </section>
+</div>
+
+<script id="initial-report" type="application/json">{{ report | tojson }}</script>
+<script>
+  window.VERSION_ID = {{ selected.id if selected else 'null' }};
+  window.VERSION_STATUS = {{ selected.status | tojson if selected else 'null' }};
+</script>
+<script src="{{ url_for('static', filename='measure.js') }}"></script>
+{% endblock %}

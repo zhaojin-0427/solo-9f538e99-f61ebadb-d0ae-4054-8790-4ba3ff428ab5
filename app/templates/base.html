@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}木工核尺与领用单系统{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="{{ url_for('web.index') }}">
+      <span class="brand-mark">尺</span>
+      <span class="brand-text">木工核尺与领用单<small>下料前按板号查尺寸</small></span>
+    </a>
+    <nav class="nav">
+      <a href="{{ url_for('web.index') }}" class="{{ 'active' if request.endpoint == 'web.index' }}">首页</a>
+      <a href="{{ url_for('web.measure') }}" class="{{ 'active' if request.endpoint in ('web.measure',) }}">核尺页</a>
+      <a href="{{ url_for('web.wood') }}" class="{{ 'active' if request.endpoint in ('web.wood','web.wood_board','web.api_board_current') }}">木工查尺</a>
+      <a href="{{ url_for('web.orders') }}" class="{{ 'active' if request.endpoint and request.endpoint.startswith('web.order') }}">领用单</a>
+    </nav>
+  </div>
+</header>
+
+<main class="container">
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% if messages %}
+      <div class="flashes">
+        {% for category, message in messages %}
+          <div class="flash flash-{{ category }}">{{ message }}</div>
+        {% endfor %}
+      </div>
+    {% endif %}
+  {% endwith %}
+  {% block content %}{% endblock %}
+</main>
+
+<footer class="footer">
+  <div class="container">
+    Flask · SQLite · 差分约束最短路求解 ｜ 核尺单版本化，改单校核期间木工仍查现行区间 ｜ 领用单固化尺寸快照
+  </div>
+</footer>
+{% block scripts %}{% endblock %}
+</body>
+</html>

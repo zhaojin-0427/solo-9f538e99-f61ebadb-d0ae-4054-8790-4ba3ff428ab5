@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% from "macros.html" import version_status_badge, board_status_badge, mm %}
+{% block title %}板号 {{ board_no }} · 查尺详情{% endblock %}
+{% block content %}
+<p class="breadcrumb"><a href="{{ url_for('web.wood') }}">木工查尺</a> / <span>{{ board_no }}</span></p>
+
+{% if current is none %}
+<div class="card empty">
+  <h1>板号 {{ board_no }} 暂无现行合格区间</h1>
+  <p class="muted">可能尚未校核发布，或该板号存在冲突 / 补测未完成。木工不能据此开单。</p>
+  <div class="hero-actions">
+    <a class="btn btn-primary" href="{{ url_for('web.wood') }}">返回查尺列表</a>
+    <a class="btn btn-ghost" href="{{ url_for('web.measure') }}">去核尺页处理</a>
+  </div>
+</div>
+{% else %}
+<div class="interval-hero card">
+  <div class="interval-hero-label">
+    <span class="board-no-large">{{ current.board_no }}</span>
+    {{ board_status_badge('ok') }}
+    {% if drafts %}<span class="badge badge-amber">改单校核中</span>{% endif %}
+  </div>
+  <div class="interval-hero-value">
+    <span class="interval-big">{{ mm(current.low_mm) }} ~ {{ mm(current.high_mm) }}</span>
+    <span class="unit">mm（现行合格尺寸区间）</span>
+  </div>
+  <div class="interval-hero-meta">
+    <span>起止点：<strong>{{ current.start_point }} → {{ current.end_point }}</strong></span>
+    <span>区间宽度：<strong>{{ mm(current.width_mm) }} mm</strong>（允许上限 {{ mm(current.allowed_width_mm) }} mm）</span>
+    <span>来源：{{ current.sheet_code }} v{{ current.version_no }}（{{ current.baseline_name }}）</span>
+    <span>发布时间：{{ current.published_at }}</span>
+  </div>
+  <div class="hero-actions">
+    <a class="btn btn-success btn-lg" href="{{ url_for('web.order_new', board_no=current.board_no) }}">按此现行区间开领用单</a>
+    <a class="btn btn-ghost" href="{{ url_for('web.orders', q=current.board_no) }}">查看该板领用单</a>
+  </div>
+  {% if drafts %}
+  <div class="banner banner-amber">
+    核尺单 {{ current.sheet_code }} 已有 {{ drafts|length }} 个改单草稿（最新 v{{ drafts[0].version_no }}，
+    校核状态：{{ drafts[0].check_status or '未校核' }}）。
+    在校核发布前，本页与开单仍使用 <strong>v{{ current.version_no }}</strong> 的现行区间；发布后本页自动切换。
+  </div>
+  {% endif %}
+</div>
+
+<section class="card">
+  <div class="card-head"><h2>该板号的换版历史（原尺寸可追溯）</h2></div>
+  <div class="table-wrap">
+    <table class="grid">
+      <thead><tr><th>版本</th><th>合格区间 (mm)</th><th>宽度</th><th>状态</th><th>发布时间</th><th>核尺单</th></tr></thead>
+      <tbody>
+      {% for h in history %}
+        <tr class="{{ 'row-current' if h.id == current.id else '' }}">
+          <td>v{{ h.version_no }} {% if h.id == current.id %}<span class="badge badge-ok">木工现行</span>{% endif %}</td>
+          <td class="interval-cell"><strong class="interval">{{ mm(h.low_mm) }} ~ {{ mm(h.high_mm) }}</strong></td>
+          <td>{{ mm(h.width_mm) }}</td>
+          <td>{{ version_status_badge(h.version_status) }}</td>
+          <td class="nowrap">{{ h.published_at }}</td>
+          <td>{{ h.sheet_code }}<div class="muted small">{{ h.baseline_name }}</div></td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="card">
+  <div class="card-head"><h2>该板号的领用单（含开单原尺寸快照）</h2>
+    <a class="btn btn-sm btn-success" href="{{ url_for('web.order_new', board_no=current.board_no) }}">新开一单</a>
+  </div>
+  <div class="table-wrap">
+    <table class="grid">
+      <thead><tr><th>领用单号</th><th>数量</th><th>领用人</th><th>开单时原尺寸 (mm)</th><th>对应版本</th><th>开具时间</th><th></th></tr></thead>
+      <tbody>
+      {% for o in orders %}
+        <tr>
+          <td><a class="link" href="{{ url_for('web.order_detail', order_id=o.id) }}">{{ o.order_no }}</a></td>
+          <td>{{ o.qty }}</td>
+          <td>{{ o.maker or '—' }}</td>
+          <td class="interval-cell"><span class="interval">{{ mm(o.snapshot_low_mm) }} ~ {{ mm(o.snapshot_high_mm) }}</span></td>
+          <td>v{{ o.version_no }}</td>
+          <td class="nowrap">{{ o.created_at }}</td>
+          <td><a class="btn btn-sm btn-ghost" href="{{ url_for('web.order_detail', order_id=o.id) }}">查原尺寸</a></td>
+        </tr>
+      {% else %}
+        <tr><td colspan="7" class="empty-row">该板号还没有领用单。</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

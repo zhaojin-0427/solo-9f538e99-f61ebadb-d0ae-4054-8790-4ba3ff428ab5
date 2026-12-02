@@ -1,0 +1,32 @@
+{# 通用徽章与毫米格式化宏 #}
+
+{% macro mm(v, digits=3) -%}
+{%- if v is none -%}∞{%- else -%}{{ ('%.' ~ digits ~ 'f')|format(v) }}{%- endif -%}
+{%- endmacro %}
+
+{% macro board_status_badge(status) %}
+{% if status == 'ok' %}<span class="badge badge-ok">合格</span>
+{% elif status == 'unbounded' %}<span class="badge badge-warn">无界 · 需补测</span>
+{% elif status == 'too_wide' %}<span class="badge badge-warn">过宽 · 需补测</span>
+{% elif status == 'conflict' %}<span class="badge badge-danger">冲突 · 整笔退回</span>
+{% else %}<span class="badge badge-muted">{{ status }}</span>{% endif %}
+{% endmacro %}
+
+{% macro version_status_badge(status) %}
+{% if status == 'published' %}<span class="badge badge-ok">现行</span>
+{% elif status == 'draft' %}<span class="badge badge-amber">草稿/校核中</span>
+{% elif status == 'superseded' %}<span class="badge badge-muted">已换版归档</span>
+{% elif status == 'rejected' %}<span class="badge badge-danger">已退回</span>
+{% else %}<span class="badge badge-muted">{{ status }}</span>{% endif %}
+{% endmacro %}
+
+{% macro check_badge(check_status) %}
+{% if check_status == 'passed' %}<span class="badge badge-ok">校核通过</span>
+{% elif check_status == 'conflict' %}<span class="badge badge-danger">冲突退回</span>
+{% elif check_status == 'issues' %}<span class="badge badge-warn">待补测</span>
+{% else %}<span class="badge badge-muted">未校核</span>{% endif %}
+{% endmacro %}
+
+{% macro interval_range(low, high, digits=3) %}
+<span class="interval">{{ mm(low, digits) }} ~ {{ mm(high, digits) }}</span>
+{% endmacro %}

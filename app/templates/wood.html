@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% from "macros.html" import board_status_badge, mm %}
+{% block title %}木工查尺 · 按板号查尺寸{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>木工查尺 <span class="title-sub">下料前按板号查现行合格区间</span></h1>
+    <p class="lead">这里显示的就是开单唯一依据：<strong>当前已发布合格版本</strong>给出的最窄区间。
+      改单校核未结束时，本页照常显示现行区间；只有新版本发布后才会切换。</p>
+  </div>
+</div>
+
+<form class="search-bar card" method="get" action="{{ url_for('web.wood') }}">
+  <input type="search" name="q" value="{{ q }}" placeholder="输入板号 / 核尺单号 / 基准线关键字，如 B-101" aria-label="查询板号">
+  <button class="btn btn-primary" type="submit">查询</button>
+  <a class="btn btn-ghost" href="{{ url_for('web.wood') }}">显示全部现行板</a>
+</form>
+
+<div class="card table-wrap">
+  <table class="grid">
+    <thead>
+      <tr>
+        <th>板号</th><th>现行合格区间 (mm)</th><th>区间宽</th><th>起止点</th>
+        <th>现行版本</th><th>核尺单 / 基准线</th><th>改单状态</th><th>操作</th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for b in boards %}
+      <tr>
+        <td class="board-no">{{ b.board_no }}</td>
+        <td class="interval-cell"><strong class="interval">{{ mm(b.low_mm) }} ~ {{ mm(b.high_mm) }}</strong></td>
+        <td>{{ mm(b.width_mm) }}</td>
+        <td class="nowrap">{{ b.start_point }} → {{ b.end_point }}</td>
+        <td class="nowrap">v{{ b.version_no }}<div class="muted small">{{ b.published_at }}</div></td>
+        <td>{{ b.sheet_code }}<div class="muted small">{{ b.baseline_name }}</div></td>
+        <td>
+          {% if b.draft_version_id %}
+            <span class="badge badge-amber">改单 v{{ b.draft_version_no }} 校核中</span>
+            <div class="muted small">仍按 v{{ b.version_no }} 施工</div>
+          {% else %}
+            {{ board_status_badge('ok') }}
+          {% endif %}
+        </td>
+        <td class="nowrap actions-cell">
+          <a class="btn btn-sm btn-ghost" href="{{ url_for('web.wood_board', board_no=b.board_no) }}">详情/换版历史</a>
+          <a class="btn btn-sm btn-success" href="{{ url_for('web.order_new', board_no=b.board_no) }}">按此区间开单</a>
+        </td>
+      </tr>
+    {% else %}
+      <tr><td colspan="8" class="empty-row">
+        没有匹配的现行合格板号。{% if q %}请检查关键字，或 <a href="{{ url_for('web.wood') }}">查看全部</a>。{% else %}还没有已发布的合格区间，请先在核尺页发布。{% endif %}
+      </td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+<p class="muted small footnote">
+  规则：只按本页所示的当前合格区间开领用单；已领单在换版后仍可按单号查看开单时的原尺寸快照。
+</p>
+{% endblock %}

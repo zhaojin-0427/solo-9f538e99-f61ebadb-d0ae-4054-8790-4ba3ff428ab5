@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% from "macros.html" import mm %}
+{% block title %}新开领用单{% endblock %}
+{% block content %}
+<p class="breadcrumb"><a href="{{ url_for('web.orders') }}">领用单</a> / <span>新开</span></p>
+
+<div class="form-layout">
+  <section class="card">
+    <h1>新开领用单</h1>
+    <p class="lead">输入或选择板号后，系统自动读取<strong>木工当前所见的现行合格区间</strong>，
+      开单瞬间把区间写入订单快照。客户端不能手工改写尺寸。</p>
+
+    {% if form_error %}
+    <div class="banner banner-danger">{{ form_error }}</div>
+    {% endif %}
+
+    <form method="post" action="{{ url_for('web.order_create') }}" class="order-form">
+      <label class="field">
+        <span>板号 <em>*</em></span>
+        <input name="board_no" id="board-no-input" list="board-options" required
+               value="{{ board_no }}" placeholder="如 B-101" autocomplete="off">
+        <datalist id="board-options">
+          {% for b in boards %}
+          <option value="{{ b.board_no }}">{{ b.sheet_code }} v{{ b.version_no }} · {{ mm(b.low_mm) }}~{{ mm(b.high_mm) }} mm</option>
+          {% endfor %}
+        </datalist>
+      </label>
+
+      <div id="current-card" class="current-card {% if not current %}hidden{% endif %}">
+        {% if current %}
+        <div class="current-card-label">该板号当前合格区间（开单将以此为准并快照）</div>
+        <div class="current-card-value"><span class="interval-big">{{ mm(current.low_mm) }} ~ {{ mm(current.high_mm) }}</span> <span class="unit">mm</span></div>
+        <div class="current-card-meta">
+          {{ current.start_point }} → {{ current.end_point }} ｜ 宽 {{ mm(current.width_mm) }} mm ｜
+          {{ current.sheet_code }} v{{ current.version_no }} ｜ {{ current.baseline_name }}
+        </div>
+        {% endif %}
+      </div>
+      <div id="current-missing" class="banner banner-warn {% if current or not board_no %}hidden{% endif %}">
+        该板号暂无现行合格区间，不能开单。请先在核尺页完成校核发布，或检查板号。
+      </div>
+
+      <div class="form-row">
+        <label class="field">
+          <span>领用数量 <em>*</em></span>
+          <input name="qty" type="number" min="1" step="1" required value="{{ form_qty or '1' }}">
+        </label>
+        <label class="field">
+          <span>领用人 / 木工</span>
+          <input name="maker" value="{{ form_maker }}" placeholder="如 王木工">
+        </label>
+      </div>
+      <label class="field">
+        <span>备注（构件、用途等）</span>
+        <textarea name="note" rows="3" placeholder="如 客厅柜体侧板 ×2">{{ form_note }}</textarea>
+      </label>
+
+      <div class="form-actions">
+        <button class="btn btn-success btn-lg" type="submit">确认开单并保存原尺寸</button>
+        <a class="btn btn-ghost" href="{{ url_for('web.wood') }}">回查尺页核对</a>
+      </div>
+    </form>
+  </section>
+
+  <aside class="card tips-card">
+    <h2>开单规则</h2>
+    <ul class="tips">
+      <li>只能对<strong>已发布的现行合格区间</strong>开单；草稿、冲突退回、无界/过宽的板都不能开单。</li>
+      <li>订单保存 <strong>下限 / 上限 / 宽度 / 版本号</strong> 快照。</li>
+      <li>核尺单后续换版，旧领用单仍显示开单时的原尺寸，并可对照新版本。</li>
+      <li>改单校核进行中不影响开单：使用的是上一版现行区间。</li>
+    </ul>
+    <a class="btn btn-ghost" href="{{ url_for('web.wood') }}">前往木工查尺页 →</a>
+  </aside>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+{% endblock %}

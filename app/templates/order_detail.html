@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% from "macros.html" import mm %}
+{% block title %}领用单 {{ order.order_no }}{% endblock %}
+{% block content %}
+<p class="breadcrumb"><a href="{{ url_for('web.orders') }}">领用单</a> / <span>{{ order.order_no }}</span></p>
+
+<div class="order-detail-layout">
+  <section class="card order-snapshot-card">
+    <div class="card-head">
+      <h1>领用单 {{ order.order_no }}</h1>
+      <span class="badge badge-ok">已开具 · 尺寸已快照</span>
+    </div>
+
+    <div class="snapshot-hero">
+      <div class="snapshot-label">本单开单时依据的原尺寸区间（换版不变）</div>
+      <div class="snapshot-value">{{ mm(order.snapshot_low_mm) }} ~ {{ mm(order.snapshot_high_mm) }}<span class="unit">mm</span></div>
+      <div class="snapshot-meta">
+        板号 <strong class="board-no">{{ order.board_no }}</strong>
+        ｜ 起止点 {{ order.start_point }} → {{ order.end_point }}
+        ｜ 区间宽 {{ mm(order.snapshot_width_mm) }} mm（允许上限 {{ mm(order.allowed_width_mm) }} mm）
+      </div>
+    </div>
+
+    <dl class="detail-list">
+      <div><dt>领用数量</dt><dd>{{ order.qty }} 件</dd></div>
+      <div><dt>领用人 / 木工</dt><dd>{{ order.maker or '—' }}</dd></div>
+      <div><dt>来源核尺单版本</dt><dd>v{{ order.version_no }}{% if order.sheet_id is not none %}（核尺单 #{{ order.sheet_id }}）{% endif %}</dd></div>
+      <div><dt>开具时间</dt><dd>{{ order.created_at }}</dd></div>
+      <div><dt>备注</dt><dd>{{ order.note or '—' }}</dd></div>
+    </dl>
+
+    <div class="form-actions">
+      <a class="btn btn-primary" href="{{ url_for('web.wood_board', board_no=order.board_no) }}">查看板号现行区间与换版历史</a>
+      <a class="btn btn-ghost" href="{{ url_for('web.orders') }}">返回领用单列表</a>
+      <a class="btn btn-success" href="{{ url_for('web.order_new', board_no=order.board_no) }}">按当前区间再开一单</a>
+    </div>
+  </section>
+
+  <aside class="card version-compare">
+    <h2>换版对照</h2>
+    {% if current is none %}
+      <p class="muted">该板号当前没有已发布区间（可能被新流程撤回或数据已清理）；本单快照仍然有效。</p>
+    {% elif same_snapshot %}
+      <div class="banner banner-ok">本单快照与木工当前所见区间<strong>完全一致</strong>（同一条合格结果 v{{ order.version_no }}）。</div>
+      <p class="muted small">当前现行：{{ current.sheet_code }} v{{ current.version_no }}，{{ mm(current.low_mm) }} ~ {{ mm(current.high_mm) }} mm。</p>
+    {% else %}
+      <div class="banner banner-amber">
+        该板号已换版：本单依据 <strong>v{{ order.version_no }}</strong> 原尺寸
+        （{{ mm(order.snapshot_low_mm) }} ~ {{ mm(order.snapshot_high_mm) }} mm），
+        当前现行已是 <strong>v{{ current.version_no }}</strong>
+        （{{ mm(current.low_mm) }} ~ {{ mm(current.high_mm) }} mm）。
+        <strong>施工与对账以本单快照原尺寸为准。</strong>
+      </div>
+      <a class="btn btn-ghost" href="{{ url_for('web.wood_board', board_no=order.board_no) }}">查看完整换版历史 →</a>
+    {% endif %}
+  </aside>
+</div>
+{% endblock %}

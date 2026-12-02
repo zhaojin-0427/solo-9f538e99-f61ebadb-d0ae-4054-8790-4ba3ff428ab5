@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% from "macros.html" import mm %}
+{% block title %}领用单 · 原尺寸快照{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>领用单 <span class="title-sub">只按木工所见的当前合格区间开单</span></h1>
+    <p class="lead">每张领用单都固化开单时的区间快照；板号后续换版，原单尺寸仍按快照查询。</p>
+  </div>
+  <a class="btn btn-success btn-lg" href="{{ url_for('web.order_new') }}">＋ 新开领用单</a>
+</div>
+
+<form class="search-bar card" method="get" action="{{ url_for('web.orders') }}">
+  <input type="search" name="q" value="{{ q }}" placeholder="按领用单号 / 板号 / 领用人搜索" aria-label="搜索领用单">
+  <button class="btn btn-primary" type="submit">搜索</button>
+  <a class="btn btn-ghost" href="{{ url_for('web.orders') }}">全部</a>
+</form>
+
+<div class="card table-wrap">
+  <table class="grid">
+    <thead>
+      <tr>
+        <th>领用单号</th><th>板号</th><th>数量</th><th>领用人</th>
+        <th>开单时原尺寸快照 (mm)</th><th>宽度</th><th>来源版本</th><th>开具时间</th><th></th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for o in orders %}
+      <tr>
+        <td class="mono"><a class="link" href="{{ url_for('web.order_detail', order_id=o.id) }}">{{ o.order_no }}</a></td>
+        <td class="board-no"><a class="link" href="{{ url_for('web.wood_board', board_no=o.board_no) }}">{{ o.board_no }}</a></td>
+        <td>{{ o.qty }}</td>
+        <td>{{ o.maker or '—' }}</td>
+        <td class="interval-cell"><strong class="interval">{{ mm(o.snapshot_low_mm) }} ~ {{ mm(o.snapshot_high_mm) }}</strong></td>
+        <td>{{ mm(o.snapshot_width_mm) }}</td>
+        <td class="nowrap">v{{ o.version_no }}</td>
+        <td class="nowrap">{{ o.created_at }}</td>
+        <td><a class="btn btn-sm btn-ghost" href="{{ url_for('web.order_detail', order_id=o.id) }}">详情 / 原尺寸</a></td>
+      </tr>
+    {% else %}
+      <tr><td colspan="9" class="empty-row">没有领用单。<a href="{{ url_for('web.order_new') }}">立即开单</a></td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

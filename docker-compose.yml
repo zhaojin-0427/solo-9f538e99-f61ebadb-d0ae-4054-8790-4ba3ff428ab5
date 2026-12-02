@@ -1,0 +1,19 @@
+name: nucheng-hechi
+
+services:
+  nucheng-hechi:
+    build: .
+    image: nucheng-hechi:demo
+    container_name: nucheng-hechi-demo
+    ports:
+      - "8000:8000"
+    environment:
+      # SQLite 数据库放在命名卷中，容器重建后数据与领用单仍在。
+      NUCMDB_DB: /data/app.db
+      SEED_DEMO: "1"
+    volumes:
+      - nucheng-data:/data
+    restart: unless-stopped
+
+volumes:
+  nucheng-data:
